@@ -1,0 +1,21 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const source=fs.readFileSync('app.js','utf8');
+function boot(){
+ const elements=new Map(), listeners={}, inserted=[];
+ function element(){return {hidden:false,value:'',textContent:'',disabled:false,scrollHeight:100,scrollTop:0,clientHeight:100,append(){},replaceChildren(){},replaceWith(){},focus(){},click(){},classList:{add(){},toggle(){},contains(){return false}}}}
+ const get=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id)};
+ let insertError=null;
+ const api={auth:{getSession:async()=>({data:{session:null}}),signOut:async()=>({})},from:()=>({insert:async row=>{inserted.push(row);return {error:insertError}},select(){return this},order(){return this},limit:async()=>({data:[]})})};
+ const ctx=vm.createContext({window:{supabase:{createClient:()=>api},addEventListener:(n,f)=>listeners[n]=f},document:{getElementById:get,createElement:element,createTextNode:()=>({}),body:element(),addEventListener(){}},navigator:{},localStorage:{getItem(){},setItem(){}},setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},AbortController,fetch,console,Date,crypto:require('node:crypto').webcrypto,TextEncoder});
+ vm.runInContext(source,ctx);const run=code=>vm.runInContext(code,ctx);
+ run("me={id:'me',name:'Me'};profiles=[me,{id:'a',name:'A'},{id:'b',name:'B'}];refresh=async()=>{}");
+ return {run,get,listeners,inserted,fail:e=>insertError=e};
+}
+test('separate drafts survive switching chats',()=>{const {run,get}=boot();run("openChat('a')");get('msg').value='draft A';run("openChat('b')");get('msg').value='draft B';run("openChat('a')");assert.equal(get('msg').value,'draft A');run("home();openChat('b')");assert.equal(get('msg').value,'draft B')});
+test('failed send retains text; successful send clears it',async()=>{const {run,get,fail,inserted}=boot();run("openChat('a')");get('msg').value='hello';fail(new Error('offline'));await get('send').onsubmit({preventDefault(){}});assert.equal(get('msg').value,'hello');fail(null);await get('send').onsubmit({preventDefault(){}});assert.equal(get('msg').value,'');assert.equal(inserted.at(-1).recipient,'a')});
+test('message visibility separates family and private chats',()=>{const {run}=boot();assert.equal(run("visible({recipient:null,sender:'a'},GROUP)"),true);assert.equal(run("visible({recipient:'b',sender:'a'},'a')"),false);assert.equal(run("visible({recipient:'me',sender:'a'},'a')"),true)});
+test('ending a call clears media and call state',async()=>{const {run,get}=boot();run("call=make('a',false,'id')");await run("end(false)");assert.equal(run('call'),null);assert.equal(get('call').hidden,true);assert.equal(get('remoteAudio').srcObject,null)});
+test('logout clears draft and hidden chat content',async()=>{const {run,get}=boot();run("openChat('a')");get('msg').value='private';run("home()");await run('logout()');assert.equal(run('drafts.size'),0);assert.equal(get('msg').value,'');assert.equal(get('welcome').hidden,false)});
